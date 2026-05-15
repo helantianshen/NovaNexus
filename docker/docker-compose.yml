@@ -1,0 +1,344 @@
+services:
+  # ============================================================
+  # MySQL 8.0
+  # ============================================================
+  mysql:
+    image: mysql:8.0
+    container_name: novanexus-mysql
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: novanexus123
+      MYSQL_DATABASE: novanexus
+      MYSQL_USER: novanexus
+      MYSQL_PASSWORD: novanexus123
+    ports:
+      - "13306:3306"
+    volumes:
+      - mysql_data:/var/lib/mysql
+      - ./mysql/init:/docker-entrypoint-initdb.d
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "root", "-pnovanexus123"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - novanexus-net
+
+  # ============================================================
+  # Redis 7
+  # ============================================================
+  redis:
+    image: redis:7-alpine
+    container_name: novanexus-redis
+    restart: unless-stopped
+    command: redis-server --appendonly yes --requirepass novanexus123
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "novanexus123", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - novanexus-net
+
+  # ============================================================
+  # RabbitMQ 3.x (Management Plugin)
+  # ============================================================
+  rabbitmq:
+    image: rabbitmq:3.8.30-management
+    container_name: novanexus-rabbitmq
+    restart: unless-stopped
+    environment:
+      RABBITMQ_DEFAULT_USER: novanexus
+      RABBITMQ_DEFAULT_PASS: novanexus123
+    ports:
+      - "5672:5672"   # AMQP
+      - "15672:15672" # Management UI
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - novanexus-net
+
+  # ============================================================
+  # RustFS — S3 兼容对象存储（图片/文件）
+  # ============================================================
+  rustfs:
+    image: rustfs/rustfs:latest
+    container_name: novanexus-rustfs
+    restart: unless-stopped
+    environment:
+      RUSTFS_ACCESS_KEY: rustfsadmin
+      RUSTFS_SECRET_KEY: easeek_secret
+      RUSTFS_VOLUMES: /data
+      RUSTFS_CORS_ALLOWED_ORIGINS: "*"
+    ports:
+      - "9000:9000"   # S3 API
+      - "9001:9001"   # Console
+    volumes:
+      - rustfs_data:/data
+    networks:
+      - novanexus-net
+
+  # ============================================================
+  # etcd
+  # ============================================================
+  etcd:
+    image: openeuler/etcd:latest
+    container_name: novanexus-etcd
+    restart: unless-stopped
+    environment:
+      ETCD_ADVERTISE_CLIENT_URLS: "http://0.0.0.0:2379"
+      ETCD_LISTEN_CLIENT_URLS: "http://0.0.0.0:2379"
+    ports:
+      - "2379:2379"
+      - "2380:2380"
+    volumes:
+      - etcd_data:/data
+    healthcheck:
+      test: ["CMD", "etcdctl", "endpoint", "health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - novanexus-net
+
+  # ============================================================
+  # Jaeger — OpenTelemetry 链路追踪
+  # ============================================================
+  jaeger:
+    image: jaegertracing/all-in-one:latest
+    container_name: novanexus-jaeger
+    restart: unless-stopped
+    environment:
+      COLLECTOR_OTLP_ENABLED: "true"
+    ports:
+      - "16686:16686"  # Jaeger UI
+      - "4317:4317"    # OTLP gRPC
+      - "4318:4318"    # OTLP HTTP
+    networks:
+      - novanexus-net
+
+  # ============================================================
+  # Prometheus — 指标采集
+  # ============================================================
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: novanexus-prometheus
+    restart: unless-stopped
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.path=/prometheus"
+      - "--web.enable-lifecycle"
+    ports:
+      - "9090:9090"  # Prometheus UI
+    networks:
+      - novanexus-net
+
+  # ============================================================
+  # Grafana — 监控仪表盘
+  # ============================================================
+  grafana:
+    image: grafana/grafana:latest
+    container_name: novanexus-grafana
+    restart: unless-stopped
+    environment:
+      - GF_SECURITY_ADMIN_PASSWORD=novanexus123
+    ports:
+      - "3000:3000"  # Grafana UI
+    networks:
+      - novanexus-net
+
+  # ============================================================
+  # === 应用服务 =================================================
+  # ============================================================
+
+  # API Gateway (:8080)
+  gateway:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+      args:
+        SERVICE: gateway
+    container_name: novanexus-gateway
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      NN_SERVER_PORT: "8080"
+      NN_ETCD_ENDPOINTS: "etcd:2379"
+      NN_REDIS_ADDR: "redis:6379"
+      NN_REDIS_PASSWORD: "novanexus123"
+      NN_RABBITMQ_URI: "amqp://novanexus:novanexus123@rabbitmq:5672/"
+      NN_JWT_SECRET: "novanexus-jwt-secret-change-in-production"
+      NN_JWT_ACCESS_EXPIRE: "2h"
+      NN_JWT_REFRESH_EXPIRE: "168h"
+      NN_RATELIMIT_QPS: "1000"
+      NN_RUSTFS_ENDPOINT: "rustfs:9000"
+      OTEL_EXPORTER_OTLP_ENDPOINT: "http://jaeger:4317"
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      etcd:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    networks:
+      - novanexus-net
+
+  # User Service (:8881)
+  user:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+      args:
+        SERVICE: user
+    container_name: novanexus-user
+    restart: unless-stopped
+    ports:
+      - "8881:8881"
+    environment:
+      NN_SERVER_PORT: "8881"
+      NN_SERVER_LISTEN_ADDR: "0.0.0.0"
+      NN_MYSQL_DSN: "novanexus:novanexus123@tcp(mysql:3306)/novanexus?charset=utf8mb4&parseTime=true&loc=UTC"
+      NN_ETCD_ENDPOINTS: "etcd:2379"
+      NN_JWT_SECRET: "novanexus-jwt-secret-change-in-production"
+      NN_JWT_ACCESS_EXPIRE: "2h"
+      NN_JWT_REFRESH_EXPIRE: "168h"
+    depends_on:
+      mysql:
+        condition: service_healthy
+      etcd:
+        condition: service_healthy
+    networks:
+      - novanexus-net
+
+  # Message Service (:8882)
+  message:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+      args:
+        SERVICE: message
+    container_name: novanexus-message
+    restart: unless-stopped
+    ports:
+      - "8882:8882"
+    environment:
+      NN_SERVER_PORT: "8882"
+      NN_SERVER_LISTEN_ADDR: "0.0.0.0"
+      NN_MYSQL_DSN: "novanexus:novanexus123@tcp(mysql:3306)/novanexus?charset=utf8mb4&parseTime=true&loc=UTC"
+      NN_REDIS_ADDR: "redis:6379"
+      NN_REDIS_PASSWORD: "novanexus123"
+      NN_RABBITMQ_URI: "amqp://novanexus:novanexus123@rabbitmq:5672/"
+      NN_FRIEND_SERVICE_ADDR: "friend:8883"
+      NN_ETCD_ENDPOINTS: "etcd:2379"
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      etcd:
+        condition: service_healthy
+    networks:
+      - novanexus-net
+
+  # Friend Service (:8883)
+  friend:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+      args:
+        SERVICE: friend
+    container_name: novanexus-friend
+    restart: unless-stopped
+    ports:
+      - "8883:8883"
+    environment:
+      NN_SERVER_PORT: "8883"
+      NN_SERVER_LISTEN_ADDR: "0.0.0.0"
+      NN_MYSQL_DSN: "novanexus:novanexus123@tcp(mysql:3306)/novanexus?charset=utf8mb4&parseTime=true&loc=UTC"
+      NN_USER_SERVICE_ADDR: "user:8881"
+      NN_PRESENCE_SERVICE_ADDR: "presence:8886"
+      NN_ETCD_ENDPOINTS: "etcd:2379"
+    depends_on:
+      mysql:
+        condition: service_healthy
+      etcd:
+        condition: service_healthy
+    networks:
+      - novanexus-net
+
+  # Group Service (:8884)
+  group:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+      args:
+        SERVICE: group
+    container_name: novanexus-group
+    restart: unless-stopped
+    ports:
+      - "8884:8884"
+    environment:
+      NN_SERVER_PORT: "8884"
+      NN_SERVER_LISTEN_ADDR: "0.0.0.0"
+      NN_MYSQL_DSN: "novanexus:novanexus123@tcp(mysql:3306)/novanexus?charset=utf8mb4&parseTime=true&loc=UTC"
+      NN_USER_SERVICE_ADDR: "user:8881"
+      NN_ETCD_ENDPOINTS: "etcd:2379"
+    depends_on:
+      mysql:
+        condition: service_healthy
+      etcd:
+        condition: service_healthy
+    networks:
+      - novanexus-net
+
+  # Presence Service (:8886)
+  presence:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+      args:
+        SERVICE: presence
+    container_name: novanexus-presence
+    restart: unless-stopped
+    ports:
+      - "8886:8886"
+    environment:
+      NN_SERVER_PORT: "8886"
+      NN_SERVER_LISTEN_ADDR: "0.0.0.0"
+      NN_REDIS_ADDR: "redis:6379"
+      NN_REDIS_PASSWORD: "novanexus123"
+      NN_ETCD_ENDPOINTS: "etcd:2379"
+    depends_on:
+      redis:
+        condition: service_healthy
+      etcd:
+        condition: service_healthy
+    networks:
+      - novanexus-net
+
+volumes:
+  mysql_data:
+  redis_data:
+  rabbitmq_data:
+  etcd_data:
+  rustfs_data:
+
+networks:
+  novanexus-net:
+    driver: bridge

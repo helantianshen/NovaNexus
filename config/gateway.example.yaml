@@ -1,0 +1,11 @@
+# NovaNexus API Gateway Configuration
+server:
+  port: 8080
+
+user:
+  service_addr: "127.0.0.1:8881"
+
+jwt:
+  secret: "novanexus-jwt-secret-change-in-production"
+  access_expire: "2h"
+  refresh_expire: "168h"

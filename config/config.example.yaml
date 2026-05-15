@@ -1,0 +1,18 @@
+# NovaNexus User Service Configuration
+server:
+  port: 8881
+
+mysql:
+  dsn: "novanexus:novanexus123@tcp(127.0.0.1:13306)/novanexus?charset=utf8mb4&parseTime=true&loc=UTC"
+
+redis:
+  addr: "127.0.0.1:6379"
+  password: "novanexus123"
+
+jwt:
+  secret: "novanexus-jwt-secret-change-in-production"
+  access_expire: "2h"
+  refresh_expire: "168h"
+
+etcd:
+  endpoints: "127.0.0.1:2379"
